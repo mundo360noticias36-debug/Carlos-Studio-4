@@ -152,7 +152,16 @@ const b=el('cinebtn'), st=el('cinestatus'); b.disabled=true;
 try{
 const f=el('cineimg').files[0], prompt=el('cineprompt').value.trim(), sec=Number(el('cinesec').value);
 if(!f||!prompt||f.size>4000000)throw Error('Selecciona imagen JPG/PNG de hasta 4 MB y escribe la escena.');
-if(!confirm('Generar '+sec+' segundos. Estimación sin descuento 
+if(!confirm('Generar '+sec+' segundos. Estimación sin descuento USD '+(sec*0.1).toFixed(2)+'; confirma el precio vigente en fal.'))return;
+const call=async(path,data)=>{const r=await fetch(path,{method:'POST',headers:headers(),body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error||'HTTP '+r.status);return d;};
+const imagen=await new Promise((ok,no)=>{const fr=new FileReader();fr.onload=()=>ok(fr.result.split(',')[1]);fr.onerror=no;fr.readAsDataURL(f);});
+st.textContent='Enviando escena...';
+const job=await call('/cine-iniciar',{imagen,tipo:f.type,prompt,sec});
+for(let i=0;i<360;i++){st.textContent='Procesando '+job.id;await new Promise(r=>setTimeout(r,5000));const d=await call('/cine-estado',{id:job.id});if(d.url){el('cinevideo').src=d.url;el('cinelink').href=d.url;el('cinelink').hidden=false;st.textContent='Escena lista';return;}}
+throw Error('Tiempo agotado. Revisa historial fal antes de repetir.');
+}catch(e){st.textContent='Error: '+e.message;}finally{b.disabled=false;}
+}
+</script>
 </body>
 </html>"""
 
@@ -276,146 +285,6 @@ class Studio(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if urllib.parse.urlsplit(self.path).path in ("/video-iniciar","/video-estado","/cine-iniciar","/cine-estado"):
-            self.video_api(urllib.parse.urlsplit(self.path).path); return
-        if urllib.parse.urlsplit(self.path).path != "/voz":
-            self.json(404, {"error": "Ruta no encontrada"})
-            return
-        if not self.autorizado(): return
-        try:
-            n = int(self.headers.get("Content-Length", 0))
-            if not 0 < n <= 20000: raise ValueError("Solicitud inválida.")
-            d = json.loads(self.rfile.read(n))
-            texto, voz = d.get("texto", ""), d.get("voz", "")
-            if not isinstance(texto, str) or not texto.strip() or len(texto)>3000 or not isinstance(voz,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",voz):
-                raise ValueError("Texto o voz inválidos.")
-            if voz not in {v["id"] for v in voces()}: raise ValueError("Voz no disponible.")
-            audio, tipo = eleven("text-to-speech/"+urllib.parse.quote(voz,safe="")+"?output_format=mp3_44100_128", {"text":texto,"model_id":"eleven_multilingual_v2","voice_settings":{"stability":0.45,"similarity_boost":0.75}})
-            if not audio or not tipo.startswith("audio/"): raise ValueError("ElevenLabs no devolvió audio.")
-            self.responder(200,"audio/mpeg",audio)
-        except Exception as e: self.fallo(e)
-
-if __name__ == "__main__":
-    HTTPServer(("0.0.0.0", int(os.environ.get("PORT",10000))), Studio).serve_forever()+(sec*0.1).toFixed(2)+'; confirma el precio vigente en fal.'))return;
-const call=async(path,data)=>{const r=await fetch(path,{method:'POST',headers:headers(),body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error||'HTTP '+r.status);return d;};
-const imagen=await new Promise((ok,no)=>{const fr=new FileReader();fr.onload=()=>ok(fr.result.split(',')[1]);fr.onerror=no;fr.readAsDataURL(f);});
-st.textContent='Enviando escena...';
-const job=await call('/cine-iniciar',{imagen,tipo:f.type,prompt,sec});
-for(let i=0;i<360;i++){st.textContent='Procesando '+job.id;await new Promise(r=>setTimeout(r,5000));const d=await call('/cine-estado',{id:job.id});if(d.url){el('cinevideo').src=d.url;el('cinelink').href=d.url;el('cinelink').hidden=false;st.textContent='Escena lista';return;}}
-throw Error('Tiempo agotado. Revisa historial fal antes de repetir.');
-}catch(e){st.textContent='Error: '+e.message;}finally{b.disabled=false;}
-}
-</script>
-</body>
-</html>"""
-
-def eleven(path, payload=None):
-    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    if not key:
-        raise ValueError("Falta ELEVENLABS_API_KEY en Render.")
-    req = urllib.request.Request("https://api.elevenlabs.io/v1/" + path,
-        data=None if payload is None else json.dumps(payload).encode(),
-        headers={"xi-api-key": key, "Content-Type": "application/json",
-                 "Accept": "application/json" if payload is None else "audio/mpeg"})
-    with urllib.request.urlopen(req, timeout=40) as res:
-        return res.read(), res.headers.get_content_type()
-
-def voces():
-    raw, _ = eleven("voices")
-    return [{"id": v["voice_id"], "nombre": v["name"]} for v in json.loads(raw)["voices"]]
-
-class Studio(BaseHTTPRequestHandler):
-    def responder(self, code, tipo, datos):
-        self.send_response(code)
-        self.send_header("Content-Type", tipo)
-        self.send_header("Content-Length", str(len(datos)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(datos)
-
-    def json(self, code, data):
-        self.responder(code, "application/json; charset=utf-8", json.dumps(data).encode())
-
-    def autorizado(self):
-        secret = os.environ.get("STUDIO_ACCESS_TOKEN", "")
-        if not secret:
-            self.json(503, {"error": "Configura STUDIO_ACCESS_TOKEN en Render para proteger tus créditos."})
-            return False
-        if not hmac.compare_digest(secret.encode(), self.headers.get("X-Studio-Access", "").encode()):
-            self.json(401, {"error": "Introduce la clave privada del estudio y pulsa CARGAR VOCES."})
-            return False
-        return True
-
-    def fallo(self, e):
-        code = getattr(e, "code", None)
-        msg = {401:"ElevenLabs: clave inválida o permisos insuficientes.",403:"ElevenLabs: acceso denegado.",429:"ElevenLabs: límite de uso.",402:"ElevenLabs: revisa créditos o plan.",422:"ElevenLabs: solicitud no válida."}.get(code)
-        if not msg:
-            msg = str(e) if isinstance(e, ValueError) else "ElevenLabs no respondió correctamente."
-        self.json(502, {"error": msg})
-
-    def do_GET(self):
-        if urllib.parse.urlsplit(self.path).path in ("", "/", "/index.html"):
-            self.responder(200, "text/html; charset=utf-8", PAGE.encode())
-        elif urllib.parse.urlsplit(self.path).path == "/voces":
-            if not self.autorizado(): return
-            try: self.json(200, {"voces": voces(), "proveedor": "ElevenLabs"})
-            except Exception as e: self.fallo(e)
-        else: self.json(404, {"error": "Ruta no encontrada"})
-
-    def video_api(self, path):
-        if not self.autorizado(): return
-        if not os.environ.get("FAL_KEY"):
-            self.json(503, {"error":"Falta configurar FAL_KEY en Render."}); return
-        stage = "preparación"
-        try:
-            import fal_client
-            import base64
-            import tempfile
-            import subprocess
-            n = int(self.headers.get("Content-Length", 0))
-            if not 0 < n <= 7500000: raise ValueError("Solicitud demasiado grande.")
-            d = json.loads(self.rfile.read(n))
-            model = "heygen/avatar-6/image-to-video"
-            if path == "/video-iniciar":
-                img = base64.b64decode(d["imagen"], validate=True)
-                aud = base64.b64decode(d["audio"], validate=True)
-                tipo = d.get("tipo")
-                if len(img)>4000000 or len(aud)>2000000 or tipo not in ("image/png","image/jpeg"): raise ValueError("Archivos inválidos.")
-                if not (img.startswith(b"\x89PNG\r\n\x1a\n") if tipo=="image/png" else img.startswith(b"\xff\xd8\xff")): raise ValueError("Imagen inválida.")
-                with tempfile.NamedTemporaryFile(suffix=".mp3") as f:
-                    f.write(aud); f.flush()
-                    import mutagen.mp3
-                    duration = mutagen.mp3.MP3(f.name).info.length
-                if not 5 <= duration <= 60: raise ValueError("Audio fuera del límite de 5–60 segundos.")
-                stage = "subida de imagen"
-                image_url = fal_client.upload(img, tipo)
-                stage = "subida de audio"
-                audio_url = fal_client.upload(aud, "audio/mpeg")
-                stage = "inicio de animación"
-                job = fal_client.submit(model, arguments={"image_url":image_url,"audio_url":audio_url})
-                self.json(200, {"id":job.request_id})
-            else:
-                rid = d.get("id","")
-                if not isinstance(rid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",rid): raise ValueError("ID inválido.")
-                stage = "consulta de estado"
-                status = fal_client.status(model,rid,with_logs=False)
-                if isinstance(status,fal_client.Completed):
-                    stage = "descarga de resultado"
-                    result = fal_client.result(model,rid)
-                    url = result["video"]["url"]
-                    if urllib.parse.urlsplit(url).scheme != "https": raise ValueError("URL inválida.")
-                    self.json(200, {"url":url})
-                else: self.json(200, {"pendiente":True})
-        except ValueError as e: self.json(400, {"error":str(e)})
-        except Exception as e:
-            response = getattr(e, "response", None)
-            code = getattr(response, "status_code", None) or getattr(e, "status_code", None) or getattr(e, "code", None)
-            code = code if isinstance(code, int) and 100 <= code <= 599 else None
-            hint = {401:"Revisa FAL_KEY.",403:"Revisa permisos y saldo.",402:"Revisa saldo.",429:"Revisa límites y saldo.",404:"Revisa disponibilidad del modelo.",422:"Revisa parámetros del modelo."}.get(code, "Revisa configuración del proveedor.")
-            print("Video error:", stage, type(e).__name__, "HTTP", code, flush=True)
-            self.json(502, {"error": "fal: "+stage+"; HTTP "+str(code or "desconocido")+". "+hint})
-
-    def do_POST(self):
-        if urllib.parse.urlsplit(self.path).path in ("/video-iniciar","/video-estado"):
             self.video_api(urllib.parse.urlsplit(self.path).path); return
         if urllib.parse.urlsplit(self.path).path != "/voz":
             self.json(404, {"error": "Ruta no encontrada"})
