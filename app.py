@@ -69,11 +69,11 @@ a{color:#eac36a}
 <h2>Motor de produccion</h2>
 <p>Servidor: Activo</p>
 <p>Motor de voz: ElevenLabs exclusivo</p>
-<p>Animacion 3D: Pendiente</p>
-<p>Sincronizacion labial: Pendiente</p>
-<p>Exportacion de video MP4: Pendiente</p>
+<p>Animación facial: requiere FAL_KEY</p>
+<p>Sincronización labial: integración fal</p>
+<p>Exportación MP4: prueba pendiente</p>
 </div>
-</main>
+<div class="panel"><h2>Animación de personaje</h2><p>Prueba de rostro animado, 5–15 segundos, 480p. Coste estimado máximo $0.75 por prueba, más voz. La imagen y el audio se envían a fal.</p><label>Imagen del personaje (JPG/PNG)</label><input id="retrato" type="file" accept="image/jpeg,image/png"><label>Audio MP3 aprobado (5–15 segundos), o usa el audio recién generado</label><input id="pista" type="file" accept="audio/mpeg,.mp3"><button id="animar" onclick="animar()">GENERAR VIDEO MP4</button><p id="videoestado"></p><video id="video" controls style="width:100%"></video><p><a id="videolink" hidden target="_blank" rel="noopener">ABRIR / DESCARGAR MP4</a></p></div></main>
 <script>
 const ids=['nombre','guion','duracion','formato','estilo','voz'];
 const el=id=>document.getElementById(id);
@@ -129,6 +129,143 @@ el('estado').textContent='Error: '+e.message;
 }finally{
 el('generar').disabled=false;el('muestra').disabled=false;el('voz').disabled=false;
 }
+}
+async function animar(){
+ const b=el('animar'), st=el('videoestado'); b.disabled=true;el('videolink').hidden=true;
+ try{
+ const img=el('retrato').files[0], aud=el('pista').files[0]||(audioUrl?await (await fetch(audioUrl)).blob():null);
+ if(!img||!aud)throw Error('Selecciona una imagen y un audio MP3.');
+ if(img.size>4000000||aud.size>1000000)throw Error('Archivos demasiado grandes.');
+ const ctx=new AudioContext();let dur;try{dur=(await ctx.decodeAudioData(await aud.arrayBuffer())).duration;}finally{await ctx.close();}
+ if(dur<5||dur>15)throw Error('El audio debe durar entre 5 y 15 segundos.');
+ if(!confirm('Enviar imagen y audio a fal para generar video de '+dur.toFixed(1)+' segundos por aproximadamente 
+</body>
+</html>"""
+
+def eleven(path, payload=None):
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if not key:
+        raise ValueError("Falta ELEVENLABS_API_KEY en Render.")
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/" + path,
+        data=None if payload is None else json.dumps(payload).encode(),
+        headers={"xi-api-key": key, "Content-Type": "application/json",
+                 "Accept": "application/json" if payload is None else "audio/mpeg"})
+    with urllib.request.urlopen(req, timeout=40) as res:
+        return res.read(), res.headers.get_content_type()
+
+def voces():
+    raw, _ = eleven("voices")
+    return [{"id": v["voice_id"], "nombre": v["name"]} for v in json.loads(raw)["voices"]]
+
+class Studio(BaseHTTPRequestHandler):
+    def responder(self, code, tipo, datos):
+        self.send_response(code)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(datos)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(datos)
+
+    def json(self, code, data):
+        self.responder(code, "application/json; charset=utf-8", json.dumps(data).encode())
+
+    def autorizado(self):
+        secret = os.environ.get("STUDIO_ACCESS_TOKEN", "")
+        if not secret:
+            self.json(503, {"error": "Configura STUDIO_ACCESS_TOKEN en Render para proteger tus créditos."})
+            return False
+        if not hmac.compare_digest(secret.encode(), self.headers.get("X-Studio-Access", "").encode()):
+            self.json(401, {"error": "Introduce la clave privada del estudio y pulsa CARGAR VOCES."})
+            return False
+        return True
+
+    def fallo(self, e):
+        code = getattr(e, "code", None)
+        msg = {401:"ElevenLabs: clave inválida o permisos insuficientes.",403:"ElevenLabs: acceso denegado.",429:"ElevenLabs: límite de uso.",402:"ElevenLabs: revisa créditos o plan.",422:"ElevenLabs: solicitud no válida."}.get(code)
+        if not msg:
+            msg = str(e) if isinstance(e, ValueError) else "ElevenLabs no respondió correctamente."
+        self.json(502, {"error": msg})
+
+    def do_GET(self):
+        if urllib.parse.urlsplit(self.path).path in ("", "/", "/index.html"):
+            self.responder(200, "text/html; charset=utf-8", PAGE.encode())
+        elif urllib.parse.urlsplit(self.path).path == "/voces":
+            if not self.autorizado(): return
+            try: self.json(200, {"voces": voces(), "proveedor": "ElevenLabs"})
+            except Exception as e: self.fallo(e)
+        else: self.json(404, {"error": "Ruta no encontrada"})
+
+    def video_api(self, path):
+        if not self.autorizado(): return
+        if not os.environ.get("FAL_KEY"):
+            self.json(503, {"error":"Falta configurar FAL_KEY en Render."}); return
+        try:
+            import fal_client
+            import base64
+            import tempfile
+            import subprocess
+            n = int(self.headers.get("Content-Length", 0))
+            if not 0 < n <= 7500000: raise ValueError("Solicitud demasiado grande.")
+            d = json.loads(self.rfile.read(n))
+            model = "minimax/h3-max/lip-sync/image-to-video"
+            if path == "/video-iniciar":
+                img = base64.b64decode(d["imagen"], validate=True)
+                aud = base64.b64decode(d["audio"], validate=True)
+                tipo = d.get("tipo")
+                if len(img)>4000000 or len(aud)>1000000 or tipo not in ("image/png","image/jpeg"): raise ValueError("Archivos inválidos.")
+                if not (img.startswith(b"\x89PNG\r\n\x1a\n") if tipo=="image/png" else img.startswith(b"\xff\xd8\xff")): raise ValueError("Imagen inválida.")
+                with tempfile.NamedTemporaryFile(suffix=".mp3") as f:
+                    f.write(aud); f.flush()
+                    import mutagen.mp3
+                    duration = mutagen.mp3.MP3(f.name).info.length
+                if not 5 <= duration <= 15: raise ValueError("Audio fuera del límite de 5–15 segundos.")
+                image_url = fal_client.upload(img, tipo)
+                audio_url = fal_client.upload(aud, "audio/mpeg")
+                job = fal_client.submit(model, arguments={"image_url":image_url,"audio_url":audio_url,"resolution":"480P","enable_safety_checker":True})
+                self.json(200, {"id":job.request_id})
+            else:
+                rid = d.get("id","")
+                if not isinstance(rid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",rid): raise ValueError("ID inválido.")
+                status = fal_client.status(model,rid,with_logs=False)
+                if isinstance(status,fal_client.Completed):
+                    result = fal_client.result(model,rid)
+                    url = result["video"]["url"]
+                    if urllib.parse.urlsplit(url).scheme != "https": raise ValueError("URL inválida.")
+                    self.json(200, {"url":url})
+                else: self.json(200, {"pendiente":True})
+        except ValueError as e: self.json(400, {"error":str(e)})
+        except Exception: self.json(502, {"error":"No se pudo completar la solicitud de video. Revisa la configuración y el historial de fal antes de repetir."})
+
+    def do_POST(self):
+        if urllib.parse.urlsplit(self.path).path in ("/video-iniciar","/video-estado"):
+            self.video_api(urllib.parse.urlsplit(self.path).path); return
+        if urllib.parse.urlsplit(self.path).path != "/voz":
+            self.json(404, {"error": "Ruta no encontrada"})
+            return
+        if not self.autorizado(): return
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            if not 0 < n <= 20000: raise ValueError("Solicitud inválida.")
+            d = json.loads(self.rfile.read(n))
+            texto, voz = d.get("texto", ""), d.get("voz", "")
+            if not isinstance(texto, str) or not texto.strip() or len(texto)>3000 or not isinstance(voz,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",voz):
+                raise ValueError("Texto o voz inválidos.")
+            if voz not in {v["id"] for v in voces()}: raise ValueError("Voz no disponible.")
+            audio, tipo = eleven("text-to-speech/"+urllib.parse.quote(voz,safe="")+"?output_format=mp3_44100_128", {"text":texto,"model_id":"eleven_multilingual_v2","voice_settings":{"stability":0.45,"similarity_boost":0.75}})
+            if not audio or not tipo.startswith("audio/"): raise ValueError("ElevenLabs no devolvió audio.")
+            self.responder(200,"audio/mpeg",audio)
+        except Exception as e: self.fallo(e)
+
+if __name__ == "__main__":
+    HTTPServer(("0.0.0.0", int(os.environ.get("PORT",10000))), Studio).serve_forever()
++(dur*.05).toFixed(2)+'?'))return;
+ const encode=blob=>new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.onerror=no;f.readAsDataURL(blob);});
+ st.textContent='Enviando solicitud...';
+ const call=async(path,data)=>{const r=await fetch(path,{method:'POST',headers:headers(),body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error);return d;};
+ const job=await call('/video-iniciar',{imagen:await encode(img),audio:await encode(aud),tipo:img.type});
+ for(let i=0;i<120;i++){st.textContent='Procesando video... '+job.id;await new Promise(r=>setTimeout(r,5000));const d=await call('/video-estado',{id:job.id});if(d.url){el('video').src=d.url;el('videolink').href=d.url;el('videolink').hidden=false;st.textContent='Video listo.';return;}}
+ throw Error('Tiempo de espera agotado. No repitas la generación sin revisar el trabajo en fal.');
+ }catch(e){st.textContent='Error: '+e.message;}finally{b.disabled=false;}
 }
 </script>
 </body>
