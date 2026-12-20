@@ -179,16 +179,16 @@ class Studio(BaseHTTPRequestHandler):
         self.json(502, {"error": msg})
 
     def do_GET(self):
-        if self.path == "/":
+        if urllib.parse.urlsplit(self.path).path in ("", "/", "/index.html"):
             self.responder(200, "text/html; charset=utf-8", PAGE.encode())
-        elif self.path == "/voces":
+        elif urllib.parse.urlsplit(self.path).path == "/voces":
             if not self.autorizado(): return
             try: self.json(200, {"voces": voces(), "proveedor": "ElevenLabs"})
             except Exception as e: self.fallo(e)
         else: self.json(404, {"error": "Ruta no encontrada"})
 
     def do_POST(self):
-        if self.path != "/voz":
+        if urllib.parse.urlsplit(self.path).path != "/voz":
             self.json(404, {"error": "Ruta no encontrada"})
             return
         if not self.autorizado(): return
