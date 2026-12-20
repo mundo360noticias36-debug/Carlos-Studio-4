@@ -191,7 +191,7 @@ class Studio(BaseHTTPRequestHandler):
             audio = asyncio.run(asyncio.wait_for(
                 crear_audio(texto, voz), timeout=45))
             self.responder(200, "audio/mpeg", audio)
-                  except Exception as e:
+     except Exception as e:
             print("ERROR VOZ:", type(e).__name__, getattr(e, "code", ""), flush=True)
             self.send_error(503, "Servicio de voz no disponible")
 
