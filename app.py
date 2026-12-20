@@ -1,5 +1,8 @@
 
 import os
+import asyncio
+import json
+import edge_tts
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PAGE = """<!DOCTYPE html>
@@ -10,15 +13,16 @@ PAGE = """<!DOCTYPE html>
 <title>Carlos Studio 4.0</title>
 <style>
 *{box-sizing:border-box}
-body{background:#090e1a;color:white;font-family:Arial;margin:0;padding:20px}
+body{background:#090e1a;color:white;font-family:Arial;padding:20px;margin:0}
 main{max-width:800px;margin:auto}
 h1{color:#eac36a}
 .panel{background:#151e30;padding:22px;border-radius:16px;margin:18px 0}
 input,textarea,select,button{width:100%;padding:14px;margin:8px 0 18px;border-radius:9px;font-size:16px}
 input,textarea,select{background:#222e44;color:white;border:1px solid #46536b}
-button{background:#eac36a;color:#101522;border:0;font-weight:bold;cursor:pointer}
-small{color:#aab8cc}
-pre{white-space:pre-wrap}
+button{background:#eac36a;color:#101522;border:0;font-weight:bold}
+button:disabled{opacity:.5}
+audio{width:100%}
+a{color:#eac36a}
 </style>
 </head>
 <body>
@@ -26,11 +30,11 @@ pre{white-space:pre-wrap}
 <h1>CARLOS STUDIO 4.0</h1>
 <p>AI Video Studio Ultimate</p>
 <div class="panel">
-<h2>Nuevo proyecto</h2>
+<h2>Estudio de produccion</h2>
 <label>Nombre del proyecto</label>
 <input id="nombre" value="Carlos Reconco">
 <label>Guion del video</label>
-<textarea id="guion" rows="6" placeholder="Escribe tu historia"></textarea>
+<textarea id="guion" rows="6" maxlength="3000">Buenos dias. Soy Carlos Reconco. Tengo muchas ideas de negocios, pero lo unico que se es que tengo hambre.</textarea>
 <label>Duracion</label>
 <select id="duracion">
 <option>10 segundos</option>
@@ -49,57 +53,121 @@ pre{white-space:pre-wrap}
 <option>Cinematografico</option>
 <option>Caricatura</option>
 </select>
+<label>Voz neuronal</label>
+<select id="voz">
+<option value="es-MX-JorgeNeural">Carlos - Masculina</option>
+<option value="es-MX-DaliaNeural">Secretaria - Femenina</option>
+<option value="es-US-AlonsoNeural">Narrador - Masculina</option>
+<option value="es-US-PalomaNeural">Narradora - Femenina</option>
+</select>
 <button onclick="guardar()">GUARDAR PROYECTO</button>
-<button onclick="voz()">PROBAR NARRACION</button>
-<pre id="estado"></pre>
+<button id="generar" onclick="generar()">GENERAR VOZ NEURONAL</button>
+<p id="estado"></p>
+<audio id="audio" controls></audio>
+<p><a id="descarga" hidden download="CarlosStudio.mp3">DESCARGAR AUDIO MP3</a></p>
 </div>
 <div class="panel">
 <h2>Motor de produccion</h2>
 <p>Servidor: Activo</p>
-<p>Animacion IA: Pendiente de conectar</p>
+<p>Motor de voz: Edge TTS</p>
+<p>Animacion 3D: Pendiente</p>
 <p>Sincronizacion labial: Pendiente</p>
-<p>Exportacion MP4: Pendiente</p>
-<small>Version inicial de la interfaz.</small>
+<p>Exportacion de video MP4: Pendiente</p>
 </div>
 </main>
 <script>
+const ids=['nombre','guion','duracion','formato','estilo','voz'];
+const el=id=>document.getElementById(id);
+let audioUrl;
 function guardar(){
 const p={};
-for(const id of ['nombre','guion','duracion','formato','estilo']){
-p[id]=document.getElementById(id).value;
-}
+for(const id of ids)p[id]=el(id).value;
 localStorage.setItem('carlosProyecto',JSON.stringify(p));
-document.getElementById('estado').textContent='Proyecto guardado en este navegador.';
-}
-function voz(){
-if(!('speechSynthesis' in window)){
-document.getElementById('estado').textContent='Narracion no disponible en este navegador.';
-return;
-}
-const texto=document.getElementById('guion').value;
-if(!texto){alert('Escribe primero tu guion');return;}
-speechSynthesis.cancel();
-const v=new SpeechSynthesisUtterance(texto);
-v.lang='es-US';
-speechSynthesis.speak(v);
+el('estado').textContent='Proyecto guardado.';
 }
 try{
 const p=JSON.parse(localStorage.getItem('carlosProyecto')||'{}');
-for(const id of Object.keys(p)){
-const e=document.getElementById(id);
-if(e)e.value=p[id];
-}
+for(const id of ids)if(p[id])el(id).value=p[id];
 }catch(e){}
+async function generar(){
+const texto=el('guion').value.trim();
+if(!texto){alert('Escribe un guion');return;}
+el('generar').disabled=true;
+el('descarga').hidden=true;
+el('estado').textContent='Generando voz neuronal...';
+try{
+const r=await fetch('/voz',{
+method:'POST',
+headers:{'Content-Type':'application/json'},
+body:JSON.stringify({texto:texto,voz:el('voz').value})
+});
+if(!r.ok)throw new Error('Servicio de voz no disponible');
+if(audioUrl)URL.revokeObjectURL(audioUrl);
+audioUrl=URL.createObjectURL(await r.blob());
+el('audio').src=audioUrl;
+el('descarga').href=audioUrl;
+el('descarga').hidden=false;
+el('estado').textContent='Audio listo. Presiona Play.';
+}catch(e){
+el('estado').textContent='Error: '+e.message;
+}finally{
+el('generar').disabled=false;
+}
+}
 </script>
 </body>
 </html>"""
 
+VOCES = {
+    "es-MX-JorgeNeural",
+    "es-MX-DaliaNeural",
+    "es-US-AlonsoNeural",
+    "es-US-PalomaNeural"
+}
+
+async def crear_audio(texto, voz):
+    audio = bytearray()
+    motor = edge_tts.Communicate(texto, voz)
+    async for parte in motor.stream():
+        if parte["type"] == "audio":
+            audio.extend(parte["data"])
+    if not audio:
+        raise RuntimeError("Audio vacio")
+    return bytes(audio)
+
 class Studio(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+    def responder(self, codigo, tipo, datos):
+        self.send_response(codigo)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(datos)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(PAGE.encode("utf-8"))
+        self.wfile.write(datos)
+
+    def do_GET(self):
+        self.responder(200, "text/html; charset=utf-8",
+                       PAGE.encode("utf-8"))
+
+    def do_POST(self):
+        if self.path != "/voz":
+            self.send_error(404)
+            return
+        try:
+            largo = int(self.headers.get("Content-Length", 0))
+            if not 0 < largo <= 20000:
+                self.send_error(400)
+                return
+            datos = json.loads(self.rfile.read(largo))
+            texto = datos.get("texto", "").strip()
+            voz = datos.get("voz", "")
+            if not texto or len(texto) > 3000 or voz not in VOCES:
+                self.send_error(400)
+                return
+            audio = asyncio.run(asyncio.wait_for(
+                crear_audio(texto, voz), timeout=45))
+            self.responder(200, "audio/mpeg", audio)
+        except Exception:
+            self.send_error(503, "Servicio de voz no disponible")
 
 HTTPServer(
     ("0.0.0.0", int(os.environ.get("PORT", 10000))),
