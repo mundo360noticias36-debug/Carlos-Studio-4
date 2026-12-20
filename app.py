@@ -141,7 +141,7 @@ async function animar(){
  if(!confirm('Enviar imagen y audio a fal para generar video de '+dur.toFixed(1)+' segundos?'))return;
  const encode=blob=>new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.onerror=no;f.readAsDataURL(blob);});
  st.textContent='Enviando solicitud...';
- const call=async(path,data)=>{const r=await fetch(path,{method:'POST',headers:headers(),body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error);return d;};
+ const call=async(path,data)=>{const r=await fetch(path,{method:'POST',headers:headers(),body:JSON.stringify(data)});const raw=await r.text();let d;try{d=JSON.parse(raw);}catch(e){throw Error('Servidor HTTP '+r.status+'; respuesta no JSON. Revisa historial fal.');}if(!r.ok)throw Error(d.error||d.message||('Servidor HTTP '+r.status));return d;};
  const job=await call('/video-iniciar',{imagen:await encode(img),audio:await encode(aud),tipo:img.type});
  for(let i=0;i<360;i++){st.textContent='Procesando video... '+job.id;await new Promise(r=>setTimeout(r,5000));const d=await call('/video-estado',{id:job.id});if(d.url){el('video').src=d.url;el('videolink').href=d.url;el('videolink').hidden=false;st.textContent='Video listo.';return;}}
  throw Error('Tiempo de espera agotado. No repitas la generación sin revisar el trabajo en fal.');
@@ -243,7 +243,9 @@ class Studio(BaseHTTPRequestHandler):
                     self.json(200, {"url":url})
                 else: self.json(200, {"pendiente":True})
         except ValueError as e: self.json(400, {"error":str(e)})
-        except Exception: self.json(502, {"error":"No se pudo completar la solicitud de video. Revisa la configuración y el historial de fal antes de repetir."})
+        except Exception as e:
+            print("Video error:", type(e).__name__, "status:", getattr(e, "status_code", getattr(e, "code", "unknown")), flush=True)
+            self.json(502, {"error":"Motor audiovisual: "+type(e).__name__+"; revisa saldo, permisos e historial de fal antes de repetir."})
 
     def do_POST(self):
         if urllib.parse.urlsplit(self.path).path in ("/video-iniciar","/video-estado"):
