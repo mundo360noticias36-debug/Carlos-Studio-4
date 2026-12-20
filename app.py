@@ -126,14 +126,39 @@ VOCES = {
 }
 
 async def crear_audio(texto, voz):
-    audio = bytearray()
-    motor = edge_tts.Communicate(texto, voz)
-    async for parte in motor.stream():
-        if parte["type"] == "audio":
-            audio.extend(parte["data"])
-    if not audio:
-        raise RuntimeError("Audio vacio")
-    return bytes(audio)
+    import urllib.request
+
+    clave = os.environ["ELEVENLABS_API_KEY"]
+    voz_id = os.environ["ELEVENLABS_VOICE_ID"]
+
+    url = "https://api.elevenlabs.io/v1/text-to-speech/" + voz_id
+
+    datos = json.dumps({
+        "text": texto,
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {
+            "stability": 0.40,
+            "similarity_boost": 0.80,
+            "style": 0.35
+        }
+    }).encode("utf-8")
+
+    solicitud = urllib.request.Request(
+        url,
+        data=datos,
+        headers={
+            "xi-api-key": clave,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg"
+        },
+        method="POST"
+    )
+
+    def generar():
+        with urllib.request.urlopen(solicitud, timeout=25) as respuesta:
+            return respuesta.read()
+
+    return await asyncio.to_thread(generar)
 
 class Studio(BaseHTTPRequestHandler):
     def responder(self, codigo, tipo, datos):
