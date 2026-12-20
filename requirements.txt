@@ -1,1 +1,1 @@
-edge-tts
+# Python standard library only
