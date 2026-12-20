@@ -3,6 +3,8 @@ import os
 import asyncio
 import json
 import edge_tts
+import tempfile
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PAGE = """<!DOCTYPE html>
@@ -69,7 +71,7 @@ a{color:#eac36a}
 <div class="panel">
 <h2>Motor de produccion</h2>
 <p>Servidor: Activo</p>
-<p>Motor de voz: Edge TTS</p>
+<p>Motor de voz: ElevenLabs si la voz está configurada; Edge TTS en caso contrario</p>
 <p>Animacion 3D: Pendiente</p>
 <p>Sincronizacion labial: Pendiente</p>
 <p>Exportacion de video MP4: Pendiente</p>
@@ -101,7 +103,7 @@ method:'POST',
 headers:{'Content-Type':'application/json'},
 body:JSON.stringify({texto:texto,voz:el('voz').value})
 });
-if(!r.ok)throw new Error('Servicio de voz no disponible');
+if(!r.ok)throw new Error((await r.json()).error || 'Servicio de voz no disponible');
 if(audioUrl)URL.revokeObjectURL(audioUrl);
 audioUrl=URL.createObjectURL(await r.blob());
 el('audio').src=audioUrl;
@@ -128,8 +130,20 @@ VOCES = {
 async def crear_audio(texto, voz):
     import urllib.request
 
-    clave = os.environ["ELEVENLABS_API_KEY"]
-    voz_id = os.environ["ELEVENLABS_VOICE_ID"]
+    clave = os.environ.get("ELEVENLABS_API_KEY")
+    variables = {
+        "es-MX-JorgeNeural": "ELEVENLABS_VOICE_ID",
+        "es-MX-DaliaNeural": "ELEVENLABS_VOICE_ID_DALIA",
+        "es-US-AlonsoNeural": "ELEVENLABS_VOICE_ID_ALONSO",
+        "es-US-PalomaNeural": "ELEVENLABS_VOICE_ID_PALOMA",
+    }
+    voz_id = os.environ.get(variables[voz])
+    if not clave or not voz_id:
+        with tempfile.TemporaryDirectory() as carpeta:
+            archivo = os.path.join(carpeta, "voz.mp3")
+            await edge_tts.Communicate(texto, voz).save(archivo)
+            with open(archivo, "rb") as f:
+                return f.read()
 
     url = "https://api.elevenlabs.io/v1/text-to-speech/" + voz_id
 
@@ -190,12 +204,14 @@ class Studio(BaseHTTPRequestHandler):
                 return
             audio = asyncio.run(asyncio.wait_for(
                 crear_audio(texto, voz), timeout=45))
+            if not audio:
+                raise ValueError('Audio vacío')
             self.responder(200, "audio/mpeg", audio)
         except Exception as e:
             print("ERROR VOZ:", type(e).__name__, getattr(e, "code", ""), flush=True)
-            self.send_error(503, "Servicio de voz no disponible")
+            codigo = getattr(e, "code", None)
+            mensaje = {401: "ElevenLabs: credenciales inválidas.", 403: "ElevenLabs: permisos insuficientes.", 429: "ElevenLabs: límite de uso alcanzado."}.get(codigo, "No se pudo generar audio. Revisa la conexión y configuración del servidor.")
+            self.responder(503, "application/json; charset=utf-8", json.dumps({"error": mensaje}).encode("utf-8"))
 
-HTTPServer(
-    ("0.0.0.0", int(os.environ.get("PORT", 10000))),
-    Studio
-).serve_forever()
+if __name__ == "__main__":
+    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", 10000))), Studio).serve_forever()
