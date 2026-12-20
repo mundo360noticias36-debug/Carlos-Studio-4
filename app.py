@@ -208,6 +208,7 @@ class Studio(BaseHTTPRequestHandler):
         if not self.autorizado(): return
         if not os.environ.get("FAL_KEY"):
             self.json(503, {"error":"Falta configurar FAL_KEY en Render."}); return
+        stage = "preparación"
         try:
             import fal_client
             import base64
@@ -228,15 +229,20 @@ class Studio(BaseHTTPRequestHandler):
                     import mutagen.mp3
                     duration = mutagen.mp3.MP3(f.name).info.length
                 if not 5 <= duration <= 60: raise ValueError("Audio fuera del límite de 5–60 segundos.")
+                stage = "subida de imagen"
                 image_url = fal_client.upload(img, tipo)
+                stage = "subida de audio"
                 audio_url = fal_client.upload(aud, "audio/mpeg")
+                stage = "inicio de animación"
                 job = fal_client.submit(model, arguments={"image_url":image_url,"audio_url":audio_url})
                 self.json(200, {"id":job.request_id})
             else:
                 rid = d.get("id","")
                 if not isinstance(rid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",rid): raise ValueError("ID inválido.")
+                stage = "consulta de estado"
                 status = fal_client.status(model,rid,with_logs=False)
                 if isinstance(status,fal_client.Completed):
+                    stage = "descarga de resultado"
                     result = fal_client.result(model,rid)
                     url = result["video"]["url"]
                     if urllib.parse.urlsplit(url).scheme != "https": raise ValueError("URL inválida.")
@@ -244,8 +250,12 @@ class Studio(BaseHTTPRequestHandler):
                 else: self.json(200, {"pendiente":True})
         except ValueError as e: self.json(400, {"error":str(e)})
         except Exception as e:
-            print("Video error:", type(e).__name__, "status:", getattr(e, "status_code", getattr(e, "code", "unknown")), flush=True)
-            self.json(502, {"error":"Motor audiovisual: "+type(e).__name__+"; revisa saldo, permisos e historial de fal antes de repetir."})
+            response = getattr(e, "response", None)
+            code = getattr(response, "status_code", None) or getattr(e, "status_code", None) or getattr(e, "code", None)
+            code = code if isinstance(code, int) and 100 <= code <= 599 else None
+            hint = {401:"Revisa FAL_KEY.",403:"Revisa permisos y saldo.",402:"Revisa saldo.",429:"Revisa límites y saldo.",404:"Revisa disponibilidad del modelo.",422:"Revisa parámetros del modelo."}.get(code, "Revisa configuración del proveedor.")
+            print("Video error:", stage, type(e).__name__, "HTTP", code, flush=True)
+            self.json(502, {"error": "fal: "+stage+"; HTTP "+str(code or "desconocido")+". "+hint})
 
     def do_POST(self):
         if urllib.parse.urlsplit(self.path).path in ("/video-iniciar","/video-estado"):
