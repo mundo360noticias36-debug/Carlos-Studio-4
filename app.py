@@ -1,10 +1,11 @@
 
 import os
-import asyncio
 import json
-import edge_tts
-import tempfile
 import urllib.error
+import urllib.request
+import urllib.parse
+import re
+import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PAGE = """<!DOCTYPE html>
@@ -56,14 +57,10 @@ a{color:#eac36a}
 <option>Caricatura</option>
 </select>
 <label>Voz neuronal</label>
-<select id="voz">
-<option value="es-MX-JorgeNeural">Carlos - Masculina</option>
-<option value="es-MX-DaliaNeural">Secretaria - Femenina</option>
-<option value="es-US-AlonsoNeural">Narrador - Masculina</option>
-<option value="es-US-PalomaNeural">Narradora - Femenina</option>
-</select>
+<select id="voz" disabled><option>Cargando voces...</option></select>
+<label>Clave privada del estudio (si está configurada)</label><input id="acceso" type="password" autocomplete="off"><button onclick="cargar()">CARGAR VOCES ELEVENLABS</button><button id="muestra" disabled onclick="generar(true)">PROBAR VOZ EN ESPAÑOL</button>
 <button onclick="guardar()">GUARDAR PROYECTO</button>
-<button id="generar" onclick="generar()">GENERAR VOZ NEURONAL</button>
+<button id="generar" disabled onclick="generar(false)">GENERAR VOZ NEURONAL</button>
 <p id="estado"></p>
 <audio id="audio" controls></audio>
 <p><a id="descarga" hidden download="CarlosStudio.mp3">DESCARGAR AUDIO MP3</a></p>
@@ -71,7 +68,7 @@ a{color:#eac36a}
 <div class="panel">
 <h2>Motor de produccion</h2>
 <p>Servidor: Activo</p>
-<p>Motor de voz: ElevenLabs si la voz está configurada; Edge TTS en caso contrario</p>
+<p>Motor de voz: ElevenLabs exclusivo</p>
 <p>Animacion 3D: Pendiente</p>
 <p>Sincronizacion labial: Pendiente</p>
 <p>Exportacion de video MP4: Pendiente</p>
@@ -81,6 +78,22 @@ a{color:#eac36a}
 const ids=['nombre','guion','duracion','formato','estilo','voz'];
 const el=id=>document.getElementById(id);
 let audioUrl;
+function headers(){return {'Content-Type':'application/json','X-Studio-Access':el('acceso').value};}
+async function cargar(){
+ el('generar').disabled=true;el('muestra').disabled=true;el('voz').disabled=true;
+ try{
+ const r=await fetch('/voces',{headers:headers()});const d=await r.json();
+ if(!r.ok)throw Error(d.error);
+ el('voz').replaceChildren();
+ for(const v of d.voces){const o=document.createElement('option');o.value=v.id;o.textContent=v.nombre;el('voz').append(o);}
+ if(!d.voces.length)throw Error('No hay voces disponibles en tu cuenta.');
+ const saved=JSON.parse(localStorage.getItem('carlosProyecto')||'{}').voz;
+ if(d.voces.some(v=>v.id===saved))el('voz').value=saved;
+ el('voz').disabled=false;el('generar').disabled=false;el('muestra').disabled=false;
+ el('estado').textContent='ElevenLabs conectado. Selecciona una voz.';
+ }catch(e){el('estado').textContent='Error: '+e.message;}
+}
+window.addEventListener('DOMContentLoaded',cargar);
 function guardar(){
 const p={};
 for(const id of ids)p[id]=el(id).value;
@@ -91,16 +104,17 @@ try{
 const p=JSON.parse(localStorage.getItem('carlosProyecto')||'{}');
 for(const id of ids)if(p[id])el(id).value=p[id];
 }catch(e){}
-async function generar(){
-const texto=el('guion').value.trim();
+async function generar(prueba){
+const texto=prueba?'Hola, soy Carlos Reconco. Hoy tengo una gran idea de negocios. ¿Me acompañas?':el('guion').value.trim();
 if(!texto){alert('Escribe un guion');return;}
-el('generar').disabled=true;
+el('generar').disabled=true;el('muestra').disabled=true;el('voz').disabled=true;
+el('audio').pause();el('audio').removeAttribute('src');el('audio').load();
 el('descarga').hidden=true;
 el('estado').textContent='Generando voz neuronal...';
 try{
 const r=await fetch('/voz',{
 method:'POST',
-headers:{'Content-Type':'application/json'},
+headers:headers(),
 body:JSON.stringify({texto:texto,voz:el('voz').value})
 });
 if(!r.ok)throw new Error((await r.json()).error || 'Servicio de voz no disponible');
@@ -109,109 +123,87 @@ audioUrl=URL.createObjectURL(await r.blob());
 el('audio').src=audioUrl;
 el('descarga').href=audioUrl;
 el('descarga').hidden=false;
-el('estado').textContent='Audio listo. Presiona Play.';
+el('estado').textContent='ElevenLabs · '+el('voz').selectedOptions[0].textContent+' · Audio listo. Presiona Play.';
 }catch(e){
 el('estado').textContent='Error: '+e.message;
 }finally{
-el('generar').disabled=false;
+el('generar').disabled=false;el('muestra').disabled=false;el('voz').disabled=false;
 }
 }
 </script>
 </body>
 </html>"""
 
-VOCES = {
-    "es-MX-JorgeNeural",
-    "es-MX-DaliaNeural",
-    "es-US-AlonsoNeural",
-    "es-US-PalomaNeural"
-}
+def eleven(path, payload=None):
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if not key:
+        raise ValueError("Falta ELEVENLABS_API_KEY en Render.")
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/" + path,
+        data=None if payload is None else json.dumps(payload).encode(),
+        headers={"xi-api-key": key, "Content-Type": "application/json",
+                 "Accept": "application/json" if payload is None else "audio/mpeg"})
+    with urllib.request.urlopen(req, timeout=40) as res:
+        return res.read(), res.headers.get_content_type()
 
-async def crear_audio(texto, voz):
-    import urllib.request
-
-    clave = os.environ.get("ELEVENLABS_API_KEY")
-    variables = {
-        "es-MX-JorgeNeural": "ELEVENLABS_VOICE_ID",
-        "es-MX-DaliaNeural": "ELEVENLABS_VOICE_ID_DALIA",
-        "es-US-AlonsoNeural": "ELEVENLABS_VOICE_ID_ALONSO",
-        "es-US-PalomaNeural": "ELEVENLABS_VOICE_ID_PALOMA",
-    }
-    voz_id = os.environ.get(variables[voz])
-    if not clave or not voz_id:
-        with tempfile.TemporaryDirectory() as carpeta:
-            archivo = os.path.join(carpeta, "voz.mp3")
-            await edge_tts.Communicate(texto, voz).save(archivo)
-            with open(archivo, "rb") as f:
-                return f.read()
-
-    url = "https://api.elevenlabs.io/v1/text-to-speech/" + voz_id
-
-    datos = json.dumps({
-        "text": texto,
-        "model_id": "eleven_multilingual_v2",
-        "voice_settings": {
-            "stability": 0.40,
-            "similarity_boost": 0.80,
-            "style": 0.35
-        }
-    }).encode("utf-8")
-
-    solicitud = urllib.request.Request(
-        url,
-        data=datos,
-        headers={
-            "xi-api-key": clave,
-            "Content-Type": "application/json",
-            "Accept": "audio/mpeg"
-        },
-        method="POST"
-    )
-
-    def generar():
-        with urllib.request.urlopen(solicitud, timeout=25) as respuesta:
-            return respuesta.read()
-
-    return await asyncio.to_thread(generar)
+def voces():
+    raw, _ = eleven("voices")
+    return [{"id": v["voice_id"], "nombre": v["name"]} for v in json.loads(raw)["voices"]]
 
 class Studio(BaseHTTPRequestHandler):
-    def responder(self, codigo, tipo, datos):
-        self.send_response(codigo)
+    def responder(self, code, tipo, datos):
+        self.send_response(code)
         self.send_header("Content-Type", tipo)
         self.send_header("Content-Length", str(len(datos)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(datos)
 
+    def json(self, code, data):
+        self.responder(code, "application/json; charset=utf-8", json.dumps(data).encode())
+
+    def autorizado(self):
+        secret = os.environ.get("STUDIO_ACCESS_TOKEN", "")
+        if not secret:
+            self.json(503, {"error": "Configura STUDIO_ACCESS_TOKEN en Render para proteger tus créditos."})
+            return False
+        if not hmac.compare_digest(secret.encode(), self.headers.get("X-Studio-Access", "").encode()):
+            self.json(401, {"error": "Introduce la clave privada del estudio y pulsa CARGAR VOCES."})
+            return False
+        return True
+
+    def fallo(self, e):
+        code = getattr(e, "code", None)
+        msg = {401:"ElevenLabs: clave inválida o permisos insuficientes.",403:"ElevenLabs: acceso denegado.",429:"ElevenLabs: límite de uso.",402:"ElevenLabs: revisa créditos o plan.",422:"ElevenLabs: solicitud no válida."}.get(code)
+        if not msg:
+            msg = str(e) if isinstance(e, ValueError) else "ElevenLabs no respondió correctamente."
+        self.json(502, {"error": msg})
+
     def do_GET(self):
-        self.responder(200, "text/html; charset=utf-8",
-                       PAGE.encode("utf-8"))
+        if self.path == "/":
+            self.responder(200, "text/html; charset=utf-8", PAGE.encode())
+        elif self.path == "/voces":
+            if not self.autorizado(): return
+            try: self.json(200, {"voces": voces(), "proveedor": "ElevenLabs"})
+            except Exception as e: self.fallo(e)
+        else: self.json(404, {"error": "Ruta no encontrada"})
 
     def do_POST(self):
         if self.path != "/voz":
-            self.send_error(404)
+            self.json(404, {"error": "Ruta no encontrada"})
             return
+        if not self.autorizado(): return
         try:
-            largo = int(self.headers.get("Content-Length", 0))
-            if not 0 < largo <= 20000:
-                self.send_error(400)
-                return
-            datos = json.loads(self.rfile.read(largo))
-            texto = datos.get("texto", "").strip()
-            voz = datos.get("voz", "")
-            if not texto or len(texto) > 3000 or voz not in VOCES:
-                self.send_error(400)
-                return
-            audio = asyncio.run(asyncio.wait_for(
-                crear_audio(texto, voz), timeout=45))
-            if not audio:
-                raise ValueError('Audio vacío')
-            self.responder(200, "audio/mpeg", audio)
-        except Exception as e:
-            print("ERROR VOZ:", type(e).__name__, getattr(e, "code", ""), flush=True)
-            codigo = getattr(e, "code", None)
-            mensaje = {401: "ElevenLabs: credenciales inválidas.", 403: "ElevenLabs: permisos insuficientes.", 429: "ElevenLabs: límite de uso alcanzado."}.get(codigo, "No se pudo generar audio. Revisa la conexión y configuración del servidor.")
-            self.responder(503, "application/json; charset=utf-8", json.dumps({"error": mensaje}).encode("utf-8"))
+            n = int(self.headers.get("Content-Length", 0))
+            if not 0 < n <= 20000: raise ValueError("Solicitud inválida.")
+            d = json.loads(self.rfile.read(n))
+            texto, voz = d.get("texto", ""), d.get("voz", "")
+            if not isinstance(texto, str) or not texto.strip() or len(texto)>3000 or not isinstance(voz,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",voz):
+                raise ValueError("Texto o voz inválidos.")
+            if voz not in {v["id"] for v in voces()}: raise ValueError("Voz no disponible.")
+            audio, tipo = eleven("text-to-speech/"+urllib.parse.quote(voz,safe="")+"?output_format=mp3_44100_128", {"text":texto,"model_id":"eleven_multilingual_v2","voice_settings":{"stability":0.45,"similarity_boost":0.75}})
+            if not audio or not tipo.startswith("audio/"): raise ValueError("ElevenLabs no devolvió audio.")
+            self.responder(200,"audio/mpeg",audio)
+        except Exception as e: self.fallo(e)
 
 if __name__ == "__main__":
-    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", 10000))), Studio).serve_forever()
+    HTTPServer(("0.0.0.0", int(os.environ.get("PORT",10000))), Studio).serve_forever()
